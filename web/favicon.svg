@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 34 34">
+  <rect width="34" height="34" rx="10" fill="#b8f26d"/>
+  <g fill="#131a10" font-family="system-ui,-apple-system,sans-serif" font-weight="900">
+    <text x="17" y="25" font-size="23" text-anchor="middle">S</text>
+    <text x="21" y="22" font-size="22">›</text>
+  </g>
+</svg>

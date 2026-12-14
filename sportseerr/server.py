@@ -125,9 +125,9 @@ class Handler(BaseHTTPRequestHandler):
         except PermissionError: self.send(403,{'error':'Not permitted'})
         except Exception: self.send(500,{'error':'Internal error; check server configuration'})
     def route(self,m,p):
-        if m=='GET' and p in ('/','/app.js','/style.css'):
-            name={'/':'index.html','/app.js':'app.js','/style.css':'style.css'}[p]
-            return self.send(200,(ROOT/'web'/name).read_bytes(),ctype={'index.html':'text/html','app.js':'text/javascript','style.css':'text/css'}[name]+'; charset=utf-8')
+        if m=='GET' and p in ('/','/app.js','/style.css','/favicon.svg'):
+            name={'/':'index.html','/app.js':'app.js','/style.css':'style.css','/favicon.svg':'favicon.svg'}[p]
+            return self.send(200,(ROOT/'web'/name).read_bytes(),ctype={'index.html':'text/html','app.js':'text/javascript','style.css':'text/css','favicon.svg':'image/svg+xml'}[name]+'; charset=utf-8')
         if m=='GET' and p=='/api/config': return self.send(200,{'demo':DEMO})
         if m=='GET' and p=='/health': return self.send(200,{'ok':True})
         if m=='POST' and self.headers.get('Origin') not in ALLOWED_ORIGINS: raise HTTPError(403,'Origin mismatch: check PUBLIC_ORIGIN or LAN_ORIGIN')
