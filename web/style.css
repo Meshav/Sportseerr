@@ -408,6 +408,45 @@ dialog input {
   font-size: 15px;
 }
 
+#adminusers {
+  margin-bottom: 28px;
+}
+
+.user-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  padding: 14px;
+  border-radius: 10px;
+  margin: 9px 0;
+  flex-wrap: wrap;
+}
+
+.user-row .info {
+  display: grid;
+  gap: 4px;
+}
+
+.auto-approval-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+}
+
+.auto-approval-toggle input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+
+.auto-approval-toggle:has(input:disabled) {
+  cursor: default;
+}
+
 footer {
   padding: 18px;
   text-align: center;

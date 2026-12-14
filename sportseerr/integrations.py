@@ -29,6 +29,7 @@ class Jellyfin:
         result=call(self.url,'/Users/AuthenticateByName',self.headers(device),'POST',{'Username':username,'Pw':password})
         return result['User'],result['AccessToken']
     def me(self, device, token): return call(self.url,'/Users/Me',self.headers(device,token))
+    def users(self, device, token): return call(self.url,'/Users',self.headers(device,token))
     def logout(self, device, token): return call(self.url,'/Sessions/Logout',self.headers(device,token),'POST')
 
 class Sportarr:

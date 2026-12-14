@@ -38,6 +38,7 @@ with db() as c:
     CREATE TABLE IF NOT EXISTS requests(id INTEGER PRIMARY KEY,event_key TEXT NOT NULL,event_id INTEGER NOT NULL,title TEXT NOT NULL,user_id TEXT NOT NULL,username TEXT NOT NULL,status TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
     CREATE UNIQUE INDEX IF NOT EXISTS active_request ON requests(event_key) WHERE status NOT IN ('closed','rejected');
     CREATE TABLE IF NOT EXISTS expiry(event_key TEXT PRIMARY KEY,expires_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS auto_approval(user_id TEXT PRIMARY KEY,granted_by TEXT NOT NULL,updated_at TEXT NOT NULL);
     ''')
     if DEMO:
         for i,days in [(1,5),(2,1),(5,12),(7,-1)]:
@@ -48,10 +49,42 @@ with db() as c:
 
 def user_info(u):
     if u.get('Policy',{}).get('IsDisabled'): raise PermissionError('Disabled Jellyfin account')
-    return {'id':str(u['Id']),'name':str(u['Name']),'admin':u.get('Policy',{}).get('IsAdministrator') is True}
+    name=str(u['Name']); admin=u.get('Policy',{}).get('IsAdministrator') is True
+    user_id=str(u['Id'])
+    with db() as c: granted=c.execute('SELECT 1 FROM auto_approval WHERE user_id=?',(user_id,)).fetchone() is not None
+    return {'id':user_id,'name':name,'admin':admin,'autoApprove':admin or granted}
+
+def demo_user(name):
+    return {'Id':name,'Name':name,'Policy':{'IsAdministrator':name=='admin'}}
+
+def admin_users(session):
+    raw=[demo_user(name) for name in ('admin','demo')] if DEMO else JF.users(session['device'],session['token'])
+    if not isinstance(raw,list): raise UpstreamError('Unexpected Jellyfin user list')
+    users=[]
+    for entry in raw:
+        try: users.append(user_info(entry))
+        except PermissionError: continue
+    return sorted(users,key=lambda u:(not u['admin'],u['name'].casefold()))
 
 class HTTPError(Exception):
     def __init__(self,code,message): self.code=code; self.message=message
+
+def approve_request(id):
+    if not (DEMO or WRITES): raise HTTPError(403,'Live Sportarr writes disabled')
+    with db() as c:
+        r=c.execute('SELECT * FROM requests WHERE id=?',(id,)).fetchone()
+        if not r: raise HTTPError(404,'Request not found')
+        if r['status'] not in ('pending','error'): raise HTTPError(409,'Not awaiting approval')
+        updated=c.execute("UPDATE requests SET status='submitting',updated_at=? WHERE id=? AND status IN ('pending','error')",(utcnow().isoformat(),id)).rowcount
+        if not updated: raise HTTPError(409,'Request already changed')
+    try:
+        e=SPORT.event(r['event_id'])
+        if identity(e)!=r['event_key'] or not supported(e): raise UpstreamError('Event identity changed; reconcile manually')
+        if public_event(e)['availability']!='Available': SPORT.submit(r['event_id'])
+    except Exception:
+        with db() as c: c.execute("UPDATE requests SET status='error',updated_at=? WHERE id=?",(utcnow().isoformat(),id))
+        raise HTTPError(502,'Submission failed or uncertain; inspect Sportarr before retrying')
+    with db() as c: c.execute("UPDATE requests SET status='submitted',updated_at=? WHERE id=?",(utcnow().isoformat(),id))
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass  # no credentials or request paths in logs
@@ -69,7 +102,9 @@ class Handler(BaseHTTPRequestHandler):
     def session(self):
         with LOCK: s=SESSIONS.get(self.sid())
         if not s or s['until']<time.time(): raise HTTPError(401,'Sign in required')
-        if not DEMO:
+        if DEMO:
+            s['user']=user_info(demo_user(s['user']['id']))
+        else:
             try: s['user']=user_info(JF.me(s['device'],s['token']))
             except (UpstreamError,PermissionError,KeyError): raise HTTPError(401,'Jellyfin session could not be verified; sign in again')
         return s
@@ -105,7 +140,7 @@ class Handler(BaseHTTPRequestHandler):
                 ATTEMPTS[key].append(now)
             if DEMO:
                 if (username,password) not in [('demo','demo'),('admin','demo')]: raise HTTPError(401,'Use demo / demo or admin / demo')
-                user={'id':username,'name':username,'admin':username=='admin'}; token=None
+                user=user_info(demo_user(username)); token=None
             else:
                 try: raw,token=JF.login(username,password,device); user=user_info(raw)
                 except (UpstreamError,KeyError,PermissionError): raise HTTPError(401,'Jellyfin login failed')
@@ -139,42 +174,53 @@ class Handler(BaseHTTPRequestHandler):
         if m=='GET' and p=='/api/requests':
             with db() as c: rows=c.execute('SELECT * FROM requests ORDER BY id DESC' if u['admin'] else 'SELECT * FROM requests WHERE user_id=? ORDER BY id DESC',() if u['admin'] else (u['id'],)).fetchall()
             return self.send(200,[dict(r) for r in rows])
+        if m=='GET' and p=='/api/admin/users':
+            if not u['admin']: raise HTTPError(403,'Administrator required')
+            return self.send(200,admin_users(s))
+        match=re.fullmatch(r'/api/admin/users/([A-Za-z0-9_-]{1,64})/auto-approve',p)
+        if m=='POST' and match:
+            if not u['admin']: raise HTTPError(403,'Administrator required')
+            b=self.body()
+            if type(b.get('enabled')) is not bool: raise HTTPError(400,'enabled must be a boolean')
+            target=next((entry for entry in admin_users(s) if entry['id']==match[1]),None)
+            if not target: raise HTTPError(404,'Jellyfin user not found')
+            if target['admin'] and not b['enabled']: raise HTTPError(400,'Jellyfin administrators always have automatic approval')
+            with db() as c:
+                if b['enabled'] and not target['admin']:
+                    c.execute('INSERT INTO auto_approval VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET granted_by=excluded.granted_by,updated_at=excluded.updated_at',(target['id'],u['id'],utcnow().isoformat()))
+                elif not b['enabled']:
+                    c.execute('DELETE FROM auto_approval WHERE user_id=?',(target['id'],))
+            target['autoApprove']=target['admin'] or b['enabled']
+            return self.send(200,target)
         if m=='POST' and p=='/api/requests':
             b=self.body(); id=int(b['eventId']); e=SPORT.event(id)
             if not supported(e): raise HTTPError(400,'Only numbered UFC or NFL events are supported')
             if public_event(e)['availability']=='Available': raise HTTPError(409,'Event is already available')
             with db() as c:
-                try: c.execute('INSERT INTO requests(event_key,event_id,title,user_id,username,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)',(identity(e),id,e['title'],u['id'],u['name'],'pending',utcnow().isoformat(),utcnow().isoformat()))
+                try: rid=c.execute('INSERT INTO requests(event_key,event_id,title,user_id,username,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)',(identity(e),id,e['title'],u['id'],u['name'],'pending',utcnow().isoformat(),utcnow().isoformat())).lastrowid
                 except sqlite3.IntegrityError: raise HTTPError(409,'An active request already exists')
-            return self.send(201,{'ok':True})
+            if u['autoApprove'] and (DEMO or WRITES):
+                try: approve_request(rid)
+                except HTTPError as err:
+                    if err.code!=502: raise
+                    return self.send(201,{'ok':True,'id':rid,'status':'error','error':err.message})
+                return self.send(201,{'ok':True,'id':rid,'status':'submitted'})
+            return self.send(201,{'ok':True,'id':rid,'status':'pending'})
         match=re.fullmatch(r'/api/admin/requests/(\d+)/(approve|reject|close)',p)
         if m=='POST' and match:
             if not u['admin']: raise HTTPError(403,'Administrator required')
             id=int(match[1]); action=match[2]
+            if action=='approve':
+                approve_request(id)
+                return self.send(200,{'ok':True})
             with db() as c:
                 r=c.execute('SELECT * FROM requests WHERE id=?',(id,)).fetchone()
                 if not r: raise HTTPError(404,'Request not found')
-                if action=='approve':
-                    if not (DEMO or WRITES): raise HTTPError(403,'Live Sportarr writes disabled')
-                    if r['status'] not in ('pending','error'): raise HTTPError(409,'Not awaiting approval')
-                    updated=c.execute("UPDATE requests SET status='submitting',updated_at=? WHERE id=? AND status IN ('pending','error')",(utcnow().isoformat(),id)).rowcount
-                    if not updated: raise HTTPError(409,'Request already changed')
-                else:
-                    allowed=('pending','error') if action=='reject' else ('submitted','error')
-                    if r['status'] not in allowed: raise HTTPError(409,'Invalid state transition')
-                    updated=c.execute('UPDATE requests SET status=?,updated_at=? WHERE id=? AND status=?',('rejected' if action=='reject' else 'closed',utcnow().isoformat(),id,r['status'])).rowcount
-                    if not updated: raise HTTPError(409,'Request already changed')
-                    return self.send(200,{'ok':True})
-            try:
-                e=SPORT.event(r['event_id'])
-                if identity(e)!=r['event_key'] or not supported(e): raise UpstreamError('Event identity changed; reconcile manually')
-                if public_event(e)['availability']!='Available': SPORT.submit(r['event_id'])
-                status='submitted'
-            except Exception:
-                with db() as c: c.execute("UPDATE requests SET status='error',updated_at=? WHERE id=?",(utcnow().isoformat(),id))
-                raise HTTPError(502,'Submission failed or uncertain; inspect Sportarr before retrying')
-            with db() as c: c.execute('UPDATE requests SET status=?,updated_at=? WHERE id=?',(status,utcnow().isoformat(),id))
-            return self.send(200,{'ok':True})
+                allowed=('pending','error') if action=='reject' else ('submitted','error')
+                if r['status'] not in allowed: raise HTTPError(409,'Invalid state transition')
+                updated=c.execute('UPDATE requests SET status=?,updated_at=? WHERE id=? AND status=?',('rejected' if action=='reject' else 'closed',utcnow().isoformat(),id,r['status'])).rowcount
+                if not updated: raise HTTPError(409,'Request already changed')
+                return self.send(200,{'ok':True})
         match=re.fullmatch(r'/api/admin/expiry/(\d+)',p)
         if m=='POST' and match:
             if not u['admin']: raise HTTPError(403,'Administrator required')
