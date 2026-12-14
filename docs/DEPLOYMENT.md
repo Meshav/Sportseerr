@@ -42,6 +42,8 @@ ssh -L 8788:127.0.0.1:8788 meho
 
 Open `http://localhost:8788`. Test login and read-only catalog. Submit a request, then inspect it as a Jellyfin admin. Before approving, review the actual Sportarr event, quality policy and authorized media source. To allow approved requests to change Sportarr, set `ENABLE_SPORTARR_WRITES=true` and recreate (`docker compose up -d --force-recreate`). Approval may initiate recording/search according to Sportarr configuration; do not enable until verified.
 
+For direct LAN access, bind the published port to the server's LAN address (for example, `192.168.1.94:8788:8788`) and set `LAN_ORIGIN=http://192.168.1.94:8788`. Restrict port 8788 to the LAN in the host firewall. The `PUBLIC_ORIGIN` HTTPS URL continues to use a Secure cookie; the LAN HTTP URL uses a separate cookie without Secure so sign-in works there. Jellyfin credentials travel in cleartext over the LAN HTTP connection, so prefer the HTTPS URL on networks you do not fully trust.
+
 ## Later: Nginx Proxy Manager
 
 Proposed domain `sportseerr.meshas.app`. Set `PUBLIC_ORIGIN=https://sportseerr.meshas.app`, `COOKIE_SECURE=true`. If NPM is Dockerized, attach it and SportSeerr to an existing trusted shared Docker network and proxy to `sportseerr:8788`; loopback publication is for SSH tunnel testing. Enable TLS. Add login rate limiting, reverse proxy request size/time limits, review Jellyfin role access and complete security tests before public exposure. Keep it VPN-only initially. Configure DNS only when ready. No existing NPM settings are modified by this project.

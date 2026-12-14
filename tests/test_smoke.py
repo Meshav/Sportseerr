@@ -6,7 +6,7 @@ class Smoke(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             with socket.socket() as s: s.bind(('127.0.0.1',0)); port=s.getsockname()[1]
             origin=f'http://127.0.0.1:{port}'
-            env={**os.environ,'MODE':'demo','BIND':'127.0.0.1','PORT':str(port),'PUBLIC_ORIGIN':origin,'DATA_DIR':d,'COOKIE_SECURE':'false'}
+            env={**os.environ,'MODE':'demo','BIND':'127.0.0.1','PORT':str(port),'PUBLIC_ORIGIN':'https://sports.example','LAN_ORIGIN':origin,'DATA_DIR':d,'COOKIE_SECURE':'true'}
             p=subprocess.Popen([sys.executable,'-m','sportseerr.server'],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             def client(): return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
             a,b=client(),client()
@@ -22,6 +22,8 @@ class Smoke(unittest.TestCase):
                 self.assertEqual(api(a,'/api/events')[0],401)
                 self.assertEqual(api(a,'/api/login',{'username':'demo','password':'demo'},'https://evil.invalid')[0],403)
                 self.assertEqual(api(a,'/api/login',{'username':'demo','password':'demo'})[0],200)
+                public_login=urllib.request.Request(origin+'/api/login',data=json.dumps({'username':'demo','password':'demo'}).encode(),headers={'Content-Type':'application/json','Origin':'https://sports.example'})
+                with client().open(public_login,timeout=5) as response: self.assertIn('Secure',response.headers['Set-Cookie'])
                 events=api(a,'/api/events')[1]; self.assertEqual(len(events),24); self.assertTrue(any(e['expiry'] for e in events)); self.assertTrue(all(e['posterUrl'].startswith('https://') for e in events if e['sportKey']=='ufc')); self.assertEqual(len(api(a,'/api/nfl/teams')[1]),32)
                 nfl=[e for e in events if e['sportKey']=='nfl']; self.assertEqual(len(nfl),16); self.assertTrue(all(len(e['teams'])==2 for e in nfl)); self.assertTrue(any(e['roundKey']=='SB' for e in nfl)); self.assertTrue(any(e['expiry'] for e in nfl))
                 self.assertEqual(api(a,'/api/requests',{'eventId':1})[0],409)

@@ -1,4 +1,4 @@
-import os, json, secrets, sqlite3, time, threading, re
+import os, json, secrets, sqlite3, time, threading, re, ipaddress
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http.cookies import SimpleCookie
@@ -14,6 +14,13 @@ if os.getenv('MODE','demo') not in ('demo','live'): raise SystemExit('MODE must 
 WRITES=os.getenv('ENABLE_SPORTARR_WRITES','false').lower()=='true'
 SECURE=os.getenv('COOKIE_SECURE','false').lower()=='true'
 ORIGIN=os.getenv('PUBLIC_ORIGIN','http://localhost:8788').rstrip('/')
+LAN_ORIGIN=os.getenv('LAN_ORIGIN','').rstrip('/')
+ALLOWED_ORIGINS={ORIGIN, LAN_ORIGIN}-{''}
+if LAN_ORIGIN:
+    lan=urlsplit(LAN_ORIGIN)
+    try: private=ipaddress.ip_address(lan.hostname).is_private
+    except (ValueError,TypeError): private=False
+    if lan.scheme!='http' or not private or lan.path or lan.query or lan.fragment: raise SystemExit('LAN_ORIGIN must be an HTTP origin on a private IP address')
 if not DEMO:
     for k in ('JELLYFIN_URL','SPORTARR_URL','SPORTARR_API_KEY','PUBLIC_ORIGIN'):
         if not os.getenv(k): raise SystemExit(f'Missing {k}')
@@ -54,7 +61,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control','no-store'); self.send_header('X-Content-Type-Options','nosniff'); self.send_header('X-Frame-Options','DENY'); self.send_header('Referrer-Policy','no-referrer'); self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
         if cookie: self.send_header('Set-Cookie',cookie)
         self.end_headers(); self.wfile.write(body)
-    def cookie(self,sid,maxage=28800): return f'ss_session={sid}; Path=/; HttpOnly; SameSite=Strict; Max-Age={maxage}'+('; Secure' if SECURE else '')
+    def cookie(self,sid,maxage=28800): return f'ss_session={sid}; Path=/; HttpOnly; SameSite=Strict; Max-Age={maxage}'+('; Secure' if SECURE and self.headers.get('Origin')!=LAN_ORIGIN else '')
     def sid(self):
         try:
             c=SimpleCookie(self.headers.get('Cookie','')); return c['ss_session'].value if 'ss_session' in c else ''
@@ -88,7 +95,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200,(ROOT/'web'/name).read_bytes(),ctype={'index.html':'text/html','app.js':'text/javascript','style.css':'text/css'}[name]+'; charset=utf-8')
         if m=='GET' and p=='/api/config': return self.send(200,{'demo':DEMO})
         if m=='GET' and p=='/health': return self.send(200,{'ok':True})
-        if m=='POST' and self.headers.get('Origin')!=ORIGIN: raise HTTPError(403,'Origin mismatch: check PUBLIC_ORIGIN')
+        if m=='POST' and self.headers.get('Origin') not in ALLOWED_ORIGINS: raise HTTPError(403,'Origin mismatch: check PUBLIC_ORIGIN or LAN_ORIGIN')
         if m=='POST' and p=='/api/login':
             b=self.body(); username=str(b.get('username','')).strip(); password=str(b.get('password','')); device=secrets.token_hex(16)
             if not username or len(username)>200 or len(password)>1000: raise HTTPError(400,'Invalid credentials')
